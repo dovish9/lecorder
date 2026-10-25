@@ -57,9 +57,10 @@ class ModelAssetsTests(unittest.TestCase):
 
 class ExecutableProbeTests(unittest.TestCase):
     def test_probe_success_uses_help_with_timeout(self):
+        executable = Path(tempfile.gettempdir()) / 'native helper'
         with patch('scripts.model_assets.subprocess.run', return_value=subprocess.CompletedProcess([], 0, 'help')) as run:
-            probe_executable(Path('/tmp/native helper'))
-        self.assertEqual(run.call_args.args[0], ['/tmp/native helper', '--help'])
+            probe_executable(executable)
+        self.assertEqual(run.call_args.args[0], [str(executable), '--help'])
         self.assertEqual(run.call_args.kwargs['timeout'], 20)
 
     def test_loader_failure_is_reported(self):

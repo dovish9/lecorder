@@ -1,11 +1,12 @@
 """Host contracts run on every OS without invoking another OS's tools."""
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 from web.backend.atomic import write_text
 from web.backend.config import _read_env
@@ -17,6 +18,18 @@ from web.backend.ai_settings import Credentials
 
 
 class PlatformTests(unittest.TestCase):
+    def test_windows_lock_uses_first_byte_without_growing_existing_file(self):
+        locking = Mock()
+        api = SimpleNamespace(LK_NBLCK=1, locking=locking)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {'msvcrt': api}):
+            path = Path(tmp) / 'dataset.lock'
+            for _ in range(2):
+                with path.open('a+b') as handle:
+                    WindowsHost().lock_file(handle)
+                    self.assertEqual(handle.tell(), 0)
+                    locking.assert_called_with(handle.fileno(), api.LK_NBLCK, 1)
+                self.assertEqual(path.read_bytes(), b'0')
+
     def test_selection_and_capabilities_are_explicit(self):
         for system, host, name in [('darwin', MacHost, 'macos'), ('win32', WindowsHost, 'windows'), ('linux', PosixHost, 'linux')]:
             with self.subTest(system=system):

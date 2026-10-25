@@ -18,6 +18,7 @@ class HostPlatform(Protocol):
     name: str
     def executable(self, folder: Path, name: str) -> Path: ...
     def process_options(self) -> dict: ...
+    def lock_file(self, handle) -> None: ...
     def library_environment(self, folders: list[Path]) -> dict[str, str]: ...
     def reveal(self, path: Path) -> None: ...
     def credentials(self) -> SecretStore: ...
@@ -34,6 +35,11 @@ class PosixHost:
 
     def process_options(self):
         return {}
+
+    def lock_file(self, handle):
+        """Acquire a nonblocking exclusive lock, released when the handle closes."""
+        import fcntl
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def library_environment(self, folders):
         env = os.environ.copy()
@@ -86,6 +92,15 @@ class WindowsHost(PosixHost):
 
     def process_options(self):
         return {"creationflags": 0x08000000}  # CREATE_NO_WINDOW
+
+    def lock_file(self, handle):
+        import msvcrt
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b'0')
+            handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
 
     def reveal(self, path):
         subprocess.Popen(["explorer.exe", "/select,", str(path)],

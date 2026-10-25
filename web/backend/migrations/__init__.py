@@ -9,6 +9,7 @@ import threading
 import uuid
 
 from web.backend.versions import SCHEMA_VERSION
+from web.backend.platforms import host
 
 class MigrationError(RuntimeError):
     pass
@@ -27,13 +28,7 @@ class DatasetLock:
                 return
             handle = open(self.key + '.lock', 'a+b')
             try:
-                if os.name == 'nt':
-                    import msvcrt
-                    handle.seek(0); handle.write(b'0'); handle.flush(); handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                host.lock_file(handle)
             except OSError as error:
                 handle.close()
                 raise MigrationError('이 데이터 환경은 다른 앱에서 사용 중입니다.') from error
@@ -52,7 +47,7 @@ class DatasetLock:
 
 def migrations(folder=None):
     files = sorted(Path(folder or Path(__file__).parent).glob('[0-9][0-9][0-9]_*.sql'))
-    result = [(int(p.name[:3]), p.name, hashlib.sha256(p.read_bytes()).hexdigest(), p.read_text()) for p in files]
+    result = [(int(p.name[:3]), p.name, hashlib.sha256(p.read_bytes()).hexdigest(), p.read_text(encoding='utf-8')) for p in files]
     if [r[0] for r in result] != list(range(1, len(result)+1)):
         raise MigrationError('마이그레이션 번호가 연속되지 않습니다.')
     return result
