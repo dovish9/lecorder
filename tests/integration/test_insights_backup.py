@@ -1,20 +1,18 @@
 import json
-import tempfile
 import zipfile
 import io
 from unittest.mock import patch
 from pathlib import Path
-from tests.support import RecorderCase
-from web.backend.library.store import LectureStore
-from web.backend.routes import create_app
+from tests.support import AppCase
 from web.backend.processes import CancellationToken
 from web.backend.execution_metrics import collect
 
 
-class InsightsBackupTests(RecorderCase):
+class InsightsBackupTests(AppCase):
     def test_application_assets_revalidate_after_an_upgrade(self):
         for path in ('/', '/guide', '/static/dashboard.js', '/static/guide.js'):
             response = self.client.get(path)
+            self.addCleanup(response.close)
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.cache_control.no_cache)
             self.assertTrue(response.cache_control.must_revalidate)
@@ -22,19 +20,7 @@ class InsightsBackupTests(RecorderCase):
 
     def setUp(self):
         super().setUp()
-        temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        env, self.output = self.environment(self.root)
-        self.store = LectureStore(self.root/'test.db', env)
-        self.app = create_app(store=self.store)
-        self.services = self.app.extensions['lecorder_services']
-        self.addCleanup(self.services.close)
-        self.client = self.app.test_client()
-        self.audio = self.output/'물리학.wav'; self.audio.write_bytes(b'original audio')
-        self.note = self.output/'물리학.md'; self.note.write_text('분수 $x/y$')
-        row = self.store.create_recording('source', self.store.get(), '물리학', 'upload', '.wav', '', 'completed')
-        self.store.update_recording(row.id, audio_path=str(self.audio), note_path=str(self.note),
-            transcript_text='분수 $x/y$', segments_json=json.dumps([{'text':'분수 $x/y$', 'start':12, 'end':15}]))
+        self.seed_reviewable_recording()
 
     def test_search_normalizes_and_updates_after_edit_and_delete(self):
         result = self.client.get('/api/search?q=분수').json

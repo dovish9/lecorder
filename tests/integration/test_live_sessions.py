@@ -1,30 +1,19 @@
 import io
 import json
-import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
 
-from tests.support import RecorderCase
-from web.backend.routes import create_app
-from web.backend.library.store import LectureStore
+from tests.support import AppCase
 from web.backend.recordings.live_transcription import LiveSession
 
 
-class LiveSessionContractTests(RecorderCase):
+class LiveSessionContractTests(AppCase):
     def setUp(self):
         super().setUp()
-        temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        env, _ = self.environment(root)
-        self.store = LectureStore(root/'test.db', env)
-        self.app = create_app(store=self.store)
-        self.services = self.app.extensions['lecorder_services']
-        self.addCleanup(self.services.close)
         self.workflow = self.services.workflow
         self.row = self.workflow.begin_chunked(self.store.get(), 'test', '.webm')
-        self.client = self.app.test_client()
 
     def test_live_failure_does_not_block_original_chunks_and_generations_are_checked(self):
         with patch('web.backend.recordings.live_transcription.ModelRuntime', side_effect=RuntimeError('missing model')):

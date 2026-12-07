@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import tempfile
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,9 +10,7 @@ from web.backend.files import OutputFiles
 from web.backend.markdown import markdown_target
 from web.backend.output_files import rename_output_files
 from web.backend.recordings.pipeline import RecordingPipeline
-from web.backend.routes import create_app
 from web.backend.state import JobState
-from web.backend.library.store import LectureStore
 from web.backend.speech.transcription import Result, Suggestion, TranscriptSegment
 
 
@@ -70,11 +68,11 @@ class OutputsTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             pipeline = RecordingPipeline(
                 store, JobState(), FakeTranscriber(), root / "work", start_worker=False
             )
-            app = create_app(store, JobState(), FakeTranscriber(), environment, pipeline)
+            app = self.open_app(store, JobState(), FakeTranscriber(), environment, pipeline, scope=resources)
             client = app.test_client()
             (output / "강의.md").write_text("transcript", encoding="utf-8")
             ((output / "강의.wav").resolve()).write_bytes(b"audio")
@@ -188,11 +186,11 @@ class OutputsTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             pipeline = RecordingPipeline(
                 store, JobState(), FakeTranscriber(), root / "work", start_worker=False
             )
-            app = create_app(store, JobState(), FakeTranscriber(), environment, pipeline)
+            app = self.open_app(store, JobState(), FakeTranscriber(), environment, pipeline, scope=resources)
             client = app.test_client()
             audio = output / "이전 제목.wav"
             note = output / "이전 제목.md"
@@ -299,7 +297,7 @@ class OutputsTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             store.courses.update_course(store.courses.active_course_id(), name="통계학")
             engine = SuggestedTranscriber()
             pipeline = RecordingPipeline(store, JobState(), engine, root / "work", start_worker=False)
@@ -308,7 +306,7 @@ class OutputsTests(RecorderCase):
             store.update_recording(recording.id, review_status="completed")
             suggestion = store.approvals.list_suggestions(recording.id)[0]
             self.assertEqual(suggestion.status, "pending")
-            app = create_app(store, JobState(), engine, environment, pipeline)
+            app = self.open_app(store, JobState(), engine, environment, pipeline, scope=resources)
             client = app.test_client()
             review = client.get(f"/api/recordings/{recording.id}").get_json()
             self.assertEqual(review["suggestions"][0]["start"], 3.0)

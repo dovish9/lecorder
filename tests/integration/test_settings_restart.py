@@ -1,20 +1,17 @@
 import json
 import os
 from unittest.mock import patch
-from tests.integration import test_insights_backup as fixtures
 from web.backend.settings_restart import rebind_pending
 
 
-from tests.support import RecorderCase
+from tests.support import AppCase
 
 
-class SettingsRestartTests(RecorderCase):
+class SettingsRestartTests(AppCase):
     def setUp(self):
-        self.fixture=fixtures.InsightsBackupTests()
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-        for name in ("services","store","root","client","app"):
-            setattr(self,name,getattr(self.fixture,name))
+        super().setUp()
+        self.seed_reviewable_recording()
+
     def test_saved_settings_wait_for_restart_and_only_pending_work_rebinds(self):
         ai=self.services.ai
         old=ai.snapshot()

@@ -4,7 +4,7 @@ import io
 import json
 import sys
 import tempfile
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 import threading
 import time
 from pathlib import Path
@@ -12,9 +12,7 @@ from unittest.mock import patch
 
 from web.backend.config import DEFAULT_LLM_MODEL
 from web.backend.recordings.pipeline import RecordingPipeline
-from web.backend.routes import create_app
 from web.backend.state import JobState
-from web.backend.library.store import LectureStore
 from web.backend.speech.transcription import CancellationToken, Result, TranscriptSegment, TranscriptionCancelled
 
 
@@ -35,7 +33,7 @@ class RecordingLifecycleTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, _ = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             state = JobState()
             engine = PartialReviewTranscriber()
             pipeline = RecordingPipeline(store, state, engine, root / "work", start_worker=False)
@@ -70,12 +68,12 @@ class RecordingLifecycleTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             state = JobState()
             pipeline = RecordingPipeline(
                 store, state, FakeTranscriber(), root / "work", start_worker=False
             )
-            app = create_app(store, state, environment=environment, pipeline=pipeline)
+            app = self.open_app(store, state, environment=environment, pipeline=pipeline, scope=resources)
             client = app.test_client()
             recording = pipeline.create_upload(
                 store.get(), "통계학-9월9일-수", ".wav", io.BytesIO(b"original audio")
@@ -123,11 +121,11 @@ class RecordingLifecycleTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             state = JobState()
             engine = BlockingTranscriber()
             pipeline = RecordingPipeline(store, state, engine, root / "work", start_worker=False)
-            app = create_app(store, state, engine, environment, pipeline)
+            app = self.open_app(store, state, engine, environment, pipeline, scope=resources)
             client = app.test_client()
             recording = pipeline.create_upload(
                 store.get(), "물리학2-9월9일-수", ".webm", io.BytesIO(b"lecture audio")
@@ -156,7 +154,7 @@ class RecordingLifecycleTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             pipeline = RecordingPipeline(
                 store, JobState(), FakeTranscriber(), root / "work", start_worker=False
             )
@@ -182,7 +180,7 @@ class RecordingLifecycleTests(RecorderCase):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
                 root = Path(temporary)
                 environment, output = self.environment(root)
-                store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
+                store = self.open_store(root / "test.db", environment, scope=resources)
                 engine = FakeTranscriber()
                 state = JobState()
                 pipeline = RecordingPipeline(store, state, engine, root / "work", start_worker=False)
@@ -197,7 +195,7 @@ class RecordingLifecycleTests(RecorderCase):
                 token = CancellationToken()
                 token.cancel()
                 pipeline._cancellations[old.id] = token
-                client = create_app(store, state, engine, environment, pipeline).test_client()
+                client = self.open_app(store, state, engine, environment, pipeline, scope=resources).test_client()
                 response = client.post(f"/api/recordings/{old.id}/retranscribe")
                 self.assertEqual(response.status_code, 202)
                 new_id = response.get_json()["recording"]["id"]
@@ -220,7 +218,7 @@ class RecordingLifecycleTests(RecorderCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
                 root = Path(temporary)
                 environment, output = self.environment(root)
-                store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
+                store = self.open_store(root / "test.db", environment, scope=resources)
                 engine = FakeTranscriber()
                 pipeline = RecordingPipeline(store, JobState(), engine, root / "work", start_worker=False)
                 audio, note = output / "original.wav", output / "original.md"
@@ -262,7 +260,7 @@ class RecordingLifecycleTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
+            store = self.open_store(root / "test.db", environment, scope=resources)
             pipeline = RecordingPipeline(store, JobState(), FakeTranscriber(), root / "work", start_worker=False)
             audio = output / "original.wav"
             audio.write_bytes(b"audio")
@@ -286,7 +284,7 @@ class RecordingLifecycleTests(RecorderCase):
                 with self.subTest(status=status, language=language), tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
                     root = Path(temporary)
                     environment, output = self.environment(root)
-                    store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
+                    store = self.open_store(root / "test.db", environment, scope=resources)
                     engine = FakeTranscriber()
                     pipeline = RecordingPipeline(store, JobState(), engine, root / "work", start_worker=False)
                     old_language = "en" if language == "ko" else "ko"
@@ -300,7 +298,7 @@ class RecordingLifecycleTests(RecorderCase):
                                         format_transcript=False, llm_enabled=False)
                     store.courses.create_course("unrelated selected course")
                     self.assertEqual(store.get_recording(row.id).language, old_language)
-                    client = create_app(store, JobState(), engine, environment, pipeline).test_client()
+                    client = self.open_app(store, JobState(), engine, environment, pipeline, scope=resources).test_client()
                     response = client.post(f"/api/recordings/{row.id}/retranscribe")
                     self.assertEqual(response.status_code, 202)
                     self.assertEqual(response.get_json()["recording"]["language"], language)
@@ -325,7 +323,7 @@ class RecordingLifecycleTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
+            store = self.open_store(root / "test.db", environment, scope=resources)
             engine = FakeTranscriber()
             pipeline = RecordingPipeline(store, JobState(), engine, root / "work", start_worker=False)
             course = store.courses.update_course(store.courses.active_course_id(), language="en")
@@ -346,12 +344,12 @@ class RecordingLifecycleTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
+            store = self.open_store(root / "test.db", environment, scope=resources)
             state = JobState()
             engine = FakeTranscriber()
             pipeline = RecordingPipeline(store, state, engine, root / "work", start_worker=False)
             old = store.create_recording("original", store.get(), "original", "upload", ".wav", "missing.wav", "processing")
-            client = create_app(store, state, engine, environment, pipeline).test_client()
+            client = self.open_app(store, state, engine, environment, pipeline, scope=resources).test_client()
             self.assertEqual(client.post(f"/api/recordings/{old.id}/retranscribe").status_code, 400)
             store.update_recording(old.id, status="completed")
             response = client.post(f"/api/recordings/{old.id}/retranscribe")
@@ -370,7 +368,7 @@ class RecordingLifecycleTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             state = JobState()
             pipeline = RecordingPipeline(
                 store, state, FailingTranscriber(), root / "work", start_worker=False

@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import tempfile
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 import os
 from pathlib import Path
 from unittest.mock import patch
 
 from web.backend.config import EnvironmentStore
-from web.backend.library.store import LectureStore
 
 
 from tests.support import RecorderCase
@@ -23,10 +22,10 @@ class ConfigurationTests(RecorderCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
+            store = self.open_store(root / "web/data/lecorder.db", environment, scope=resources)
             course = store.courses.create_course("통계학")
             store.courses.update_course(course.id, language="en")
-            active = resources.enter_context(closing(LectureStore(store.path, environment))).get()
+            active = self.open_store(store.path, environment, scope=resources).get()
             self.assertEqual(active.language, "en")
             self.assertEqual(Path(active.output_dir).resolve(), output.resolve())
 

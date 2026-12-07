@@ -1,10 +1,10 @@
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from tests.support import RecorderCase, FakeTranscriber
 from web.backend.platforms import PosixHost
 from web.backend.routes import create_app
-from web.backend.library.store import LectureStore
 from web.backend.services import Services
 from web.backend.execution_context import execution_resources, start_thread
 from web.backend.ai_settings import configured_settings
@@ -12,10 +12,10 @@ from web.backend.ai_settings import configured_settings
 
 class ServiceTests(RecorderCase):
     def test_app_construction_does_not_start_queues_or_models_and_close_joins_workers(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
             root=Path(tmp); environment,_=self.environment(root)
             services=Services.create(root/'data',platform=PosixHost())
-            store=LectureStore(root/'data/app.db',environment)
+            store = self.open_store(root / 'data/app.db', environment, scope=resources)
             app=create_app(store=store,environment=environment,transcriber=FakeTranscriber(),services=services)
             pipeline=app.extensions['recording_pipeline']
             try:

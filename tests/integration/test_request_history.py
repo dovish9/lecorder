@@ -1,7 +1,4 @@
-import tempfile
-from pathlib import Path
 from tests.support import RecorderCase
-from web.backend.library.store import LectureStore
 from web.backend.request_history import RequestHistory
 from web.backend.processes import CancellationToken, TranscriptionCancelled
 from web.backend.execution_metrics import collect
@@ -10,11 +7,9 @@ from web.backend.execution_metrics import collect
 class RequestHistoryTests(RecorderCase):
     def setUp(self):
         super().setUp()
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
+        root = self.temporary_root()
         env, _ = self.environment(root)
-        self.store = LectureStore(root / 'test.db', env)
+        self.store = self.open_store(root / 'test.db', env)
         self.history = RequestHistory(self.store)
         self.config = {'provider': 'llama_cpp', 'model': 'test', 'managed': True}
 

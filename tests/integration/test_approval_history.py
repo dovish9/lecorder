@@ -1,27 +1,13 @@
 import json
-from unittest.mock import patch
-import tempfile
 from pathlib import Path
-from tests.support import RecorderCase
-from web.backend.library.store import LectureStore
-from web.backend.routes import create_app
+from unittest.mock import patch
+from tests.support import AppCase
 
 
-class ApprovalHistoryTests(RecorderCase):
+class ApprovalHistoryTests(AppCase):
     def setUp(self):
         super().setUp()
-        temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        env, self.output = self.environment(self.root)
-        self.store = LectureStore(self.root/'test.db', env)
-        self.app = create_app(store=self.store)
-        self.services = self.app.extensions['lecorder_services']
-        self.addCleanup(self.services.close)
-        self.client = self.app.test_client()
-        self.note = self.output/'물리학.md'; self.note.write_text('분수 $x/y$')
-        self.store.create_recording('source', self.store.get(), '물리학', 'upload', '.wav', '', 'completed')
-        self.store.update_recording('source', note_path=str(self.note),transcript_text='분수 $x/y$',
-            segments_json=json.dumps([{'text':'분수 $x/y$', 'start':12, 'end':15}]))
+        self.seed_reviewable_recording(include_audio=False)
 
     def archive(self):
         backup=self.services.backups
@@ -57,7 +43,6 @@ class ApprovalHistoryTests(RecorderCase):
         self.assertEqual(self.store.approvals.approval_history()['total'],0)
         suggestion=self.seed()
         before=self.note.read_text()
-        from pathlib import Path
         original=Path.replace
         def fail(source,target):
             if source.name.endswith('.review'):raise OSError('publication failed')
@@ -96,4 +81,4 @@ class ApprovalHistoryTests(RecorderCase):
         self.assertEqual(item['model'],'review-model')
         self.assertEqual(item['run_id'],'review-before')
         self.assertNotIn('private-test-key',json.dumps(item))
-        self.assertEqual(LectureStore(self.root/'test.db',self.store.environment).approvals.approval_history()['items'][0],item)
+        self.assertEqual(self.open_store(self.root / 'test.db', self.store.environment).approvals.approval_history()['items'][0],item)
