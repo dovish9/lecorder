@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import tempfile
+from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -66,10 +67,10 @@ class OutputsTests(RecorderCase):
 
 
     def test_storage_endpoint_reads_output_folder_live_without_database_cache(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             pipeline = RecordingPipeline(
                 store, JobState(), FakeTranscriber(), root / "work", start_worker=False
             )
@@ -184,10 +185,10 @@ class OutputsTests(RecorderCase):
 
 
     def test_recording_title_and_file_deletion_menu_endpoints(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             pipeline = RecordingPipeline(
                 store, JobState(), FakeTranscriber(), root / "work", start_worker=False
             )
@@ -295,10 +296,10 @@ class OutputsTests(RecorderCase):
                     duration_seconds=8.0,
                 )
 
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             store.courses.update_course(store.courses.active_course_id(), name="통계학")
             engine = SuggestedTranscriber()
             pipeline = RecordingPipeline(store, JobState(), engine, root / "work", start_worker=False)

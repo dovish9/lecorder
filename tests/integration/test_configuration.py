@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+from contextlib import ExitStack, closing
 import os
 from pathlib import Path
 from unittest.mock import patch
@@ -19,13 +20,13 @@ class ConfigurationTests(RecorderCase):
             self.assertEqual(Path(environment.output_dir), (root / 'outputs').resolve())
 
     def test_course_language_and_output_path_are_persisted(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             course = store.courses.create_course("통계학")
             store.courses.update_course(course.id, language="en")
-            active = LectureStore(store.path, environment).get()
+            active = resources.enter_context(closing(LectureStore(store.path, environment))).get()
             self.assertEqual(active.language, "en")
             self.assertEqual(Path(active.output_dir).resolve(), output.resolve())
 

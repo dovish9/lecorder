@@ -4,6 +4,7 @@ import io
 import json
 import sys
 import tempfile
+from contextlib import ExitStack, closing
 import threading
 import time
 from pathlib import Path
@@ -31,10 +32,10 @@ class RecordingLifecycleTests(RecorderCase):
                     duration_seconds=2.0,
                 )
 
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, _ = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             state = JobState()
             engine = PartialReviewTranscriber()
             pipeline = RecordingPipeline(store, state, engine, root / "work", start_worker=False)
@@ -66,10 +67,10 @@ class RecordingLifecycleTests(RecorderCase):
 
 
     def test_queued_transcription_can_be_cancelled_and_keeps_title_matched_audio(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             state = JobState()
             pipeline = RecordingPipeline(
                 store, state, FakeTranscriber(), root / "work", start_worker=False
@@ -119,10 +120,10 @@ class RecordingLifecycleTests(RecorderCase):
                     source, options, incoming, progress, cancellation
                 )
 
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             state = JobState()
             engine = BlockingTranscriber()
             pipeline = RecordingPipeline(store, state, engine, root / "work", start_worker=False)
@@ -152,10 +153,10 @@ class RecordingLifecycleTests(RecorderCase):
 
 
     def test_failed_final_database_commit_keeps_audio_but_not_partial_markdown(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             pipeline = RecordingPipeline(
                 store, JobState(), FakeTranscriber(), root / "work", start_worker=False
             )
@@ -178,10 +179,10 @@ class RecordingLifecycleTests(RecorderCase):
 
     def test_retranscribe_terminal_jobs_replaces_existing_result(self) -> None:
         for status in ("completed", "failed", "cancelled"):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
                 root = Path(temporary)
                 environment, output = self.environment(root)
-                store = LectureStore(root / "test.db", environment)
+                store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
                 engine = FakeTranscriber()
                 state = JobState()
                 pipeline = RecordingPipeline(store, state, engine, root / "work", start_worker=False)
@@ -216,10 +217,10 @@ class RecordingLifecycleTests(RecorderCase):
 
     def test_retranscription_failure_and_cancel_preserve_previous_result(self) -> None:
         for mode in ("failure", "cancel", "publish_failure", "queued_cancel"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
                 root = Path(temporary)
                 environment, output = self.environment(root)
-                store = LectureStore(root / "test.db", environment)
+                store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
                 engine = FakeTranscriber()
                 pipeline = RecordingPipeline(store, JobState(), engine, root / "work", start_worker=False)
                 audio, note = output / "original.wav", output / "original.md"
@@ -258,10 +259,10 @@ class RecordingLifecycleTests(RecorderCase):
 
 
     def test_retranscribe_at_worker_completion_is_not_lost(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "test.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
             pipeline = RecordingPipeline(store, JobState(), FakeTranscriber(), root / "work", start_worker=False)
             audio = output / "original.wav"
             audio.write_bytes(b"audio")
@@ -282,10 +283,10 @@ class RecordingLifecycleTests(RecorderCase):
     def test_retranscription_snapshots_latest_linked_course_settings(self) -> None:
         for status in ("completed", "failed", "cancelled"):
             for language in ("en", "ko", "auto"):
-                with self.subTest(status=status, language=language), tempfile.TemporaryDirectory() as temporary:
+                with self.subTest(status=status, language=language), tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
                     root = Path(temporary)
                     environment, output = self.environment(root)
-                    store = LectureStore(root / "test.db", environment)
+                    store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
                     engine = FakeTranscriber()
                     pipeline = RecordingPipeline(store, JobState(), engine, root / "work", start_worker=False)
                     old_language = "en" if language == "ko" else "ko"
@@ -321,10 +322,10 @@ class RecordingLifecycleTests(RecorderCase):
 
 
     def test_retranscription_with_deleted_course_keeps_original_settings(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "test.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
             engine = FakeTranscriber()
             pipeline = RecordingPipeline(store, JobState(), engine, root / "work", start_worker=False)
             course = store.courses.update_course(store.courses.active_course_id(), language="en")
@@ -342,10 +343,10 @@ class RecordingLifecycleTests(RecorderCase):
 
 
     def test_retranscribe_rejects_active_or_missing_source_without_new_jobs(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "test.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "test.db", environment)))
             state = JobState()
             engine = FakeTranscriber()
             pipeline = RecordingPipeline(store, state, engine, root / "work", start_worker=False)
@@ -366,10 +367,10 @@ class RecordingLifecycleTests(RecorderCase):
                            cancellation=None) -> Result:
                 raise RuntimeError("반복 붕괴 안전 재변환도 실패했습니다.")
 
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
             root = Path(temporary)
             environment, output = self.environment(root)
-            store = LectureStore(root / "web/data/lecorder.db", environment)
+            store = resources.enter_context(closing(LectureStore(root / "web/data/lecorder.db", environment)))
             state = JobState()
             pipeline = RecordingPipeline(
                 store, state, FailingTranscriber(), root / "work", start_worker=False
