@@ -336,9 +336,12 @@
 }
 .library-name-row{display:flex;align-items:center;gap:7px;min-width:0;}
 .library-name-row>strong{min-width:0;flex:0 1 auto;}
-.live-preview-status{font-size:12px;color:var(--muted);}
+.live-preview-status{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;background:var(--surface);font-size:11px;font-weight:650;color:var(--muted);}
+.live-preview[data-state="streaming"] .live-preview-status{color:var(--blue);background:var(--blue-soft);}
+.live-preview[data-state="failed"] .live-preview-status{color:var(--orange);}
+.live-preview-notice{margin:0 0 12px;padding:8px 10px;border-radius:7px;background:var(--surface);color:var(--muted);line-height:1.55;font-size:12px;}
 .live-preview-text{max-height:360px;overflow:auto;overflow-wrap:anywhere;line-height:1.8;font-size:14px;}
-.live-preview-segments:empty:before{content:'발화가 끝나면 초안이 여기에 표시됩니다.';color:var(--muted);}
+.live-preview-text:has(.live-preview-segments:empty)::before{content:attr(data-empty);color:var(--muted);}
 .live-preview-text p{margin:0 0 10px;}
 .live-preview-text time{display:inline-block;margin-right:10px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;}
 .live-preview-viewport{position:relative;min-width:0;}

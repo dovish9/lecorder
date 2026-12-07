@@ -185,12 +185,13 @@ export function createActivity(context) {
     const queued = jobs
       .filter((item) => item.status === "queued")
       .sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
-    const pausedCount = active.filter(item => item.waiting_for_ai).length;
+    const pausedCount = active.filter(item => item.waiting_for_ai && item.status !== "cancelling").length;
     const runningCount = active.length - pausedCount;
     const waitingCount = queued.length + pausedCount;
     ui.queueSummary.textContent = runningCount
       ? `${runningCount}개 처리 중${waitingCount ? ` · ${waitingCount}개 대기` : ""}`
       : waitingCount ? `${waitingCount}개 대기` : "비어 있음";
+    const focusedJob = document.activeElement?.closest('.queue-item')?.dataset.jobKey;
     ui.queueList.replaceChildren();
     const items = [...active, ...queued];
     if (!items.length) {
@@ -200,11 +201,15 @@ export function createActivity(context) {
       ui.queueList.append(empty);
       return;
     }
+    const groups = new Map();
     items.forEach((recording) => {
       const isQueued = recording.status === "queued";
       const isNote = recording.kind === "note";
       const link = document.createElement("a");
-      link.className = `queue-item ${isQueued ? "queued" : "active"}`;
+      const paused = recording.waiting_for_ai && recording.status !== "cancelling";
+      const waiting = paused || isQueued;
+      link.className = `queue-item ${waiting ? "queued" : "active"}`;
+      link.dataset.jobKey = `${isNote ? "note" : "recording"}:${recording.id || recording.note_id}`;
       link.href = isNote ? `#/courses` : `#/recordings/job/${encodeURIComponent(recording.id)}`;
       if (isNote) link.addEventListener("click", (event) => {
         event.preventDefault();
@@ -221,26 +226,37 @@ export function createActivity(context) {
       meta.textContent = isNote
         ? `${recording.course_name || "강의노트"} · ${noteQueueSummary(recording)}`
         : `${recording.course_name} · ${position}`;
-      if (recording.waiting_for_ai) meta.textContent = `${recording.course_name || '강의노트'} · AI 처리 재개 대기`;
+      if (paused) meta.textContent = `${recording.course_name || '강의노트'} · AI 처리 재개 대기`;
       copy.append(title, meta);
       const state = document.createElement("b");
       state.textContent = isQueued ? "대기" : isNote ? "분석 중" : recording.status === "cancelling" ? "중단 중" : "처리 중";
-      if (recording.waiting_for_ai) state.textContent = '일시정지';
+      if (paused) state.textContent = 'AI 대기';
       link.append(marker, copy, state);
-      if (recording.waiting_for_ai) {
-        // The paused label replaces a pipeline that would otherwise imply active inference.
-      } else if (isNote && recording.status === "processing") {
+      if (!waiting && isNote && recording.status === "processing") {
         link.classList.add("has-pipeline");
         link.append(createNoteQueuePipeline(recording));
-      } else if (!isNote && recording.reviewPending) {
+      } else if (!waiting && !isNote && recording.reviewPending) {
         link.classList.add("has-pipeline");
         link.append(createQueuePipeline(recording, {phase:"polishing", message:isQueued ? "검수 대기 · 음성 변환 원문은 저장되었습니다." : "LLM 검수 및 결과 저장 중"}));
-      } else if (!isNote && recording.status === "processing" && app.job?.job_id === recording.id) {
+      } else if (!waiting && !isNote && recording.status === "processing" && app.job?.job_id === recording.id) {
         link.classList.add("has-pipeline");
         link.append(createQueuePipeline(recording, app.job));
       }
-      ui.queueList.append(link);
+      const group = groups.get(waiting) || [];
+      group.push(link);
+      groups.set(waiting, group);
     });
+    for (const waiting of [false, true]) {
+      const links = groups.get(waiting);
+      if (!links) continue;
+      const group = document.createElement("section");
+      group.className = "queue-group";
+      const heading = document.createElement("h3");
+      heading.textContent = `${waiting ? "대기 중" : "진행 중"} ${links.length}`;
+      group.append(heading, ...links);
+      ui.queueList.append(group);
+      links.find(link => link.dataset.jobKey === focusedJob)?.focus({preventScroll:true});
+    }
   }
 
   function createQueuePipeline(recording, job) {

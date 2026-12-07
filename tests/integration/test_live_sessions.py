@@ -1,6 +1,7 @@
 import io
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
@@ -116,12 +117,42 @@ class LiveSessionContractTests(RecorderCase):
             self.assertEqual(self.services.live.active.config['model'],'next-live')
             self.services.live.active.stopped.set()
 
-    def test_active_live_session_does_not_label_other_jobs_as_waiting(self):
-        session = LiveSession(self.services.live, self.row.id, {})
-        self.services.live.active = session
-        session.stopped.set()  # No worker in this API-only fixture.
-        waiting = self.workflow.begin_chunked(self.store.get(), 'ordinary', '.webm')
-        self.store.update_recording(waiting.id, status='queued')
-        with patch.object(session.stopped, 'is_set', return_value=False), patch.object(self.workflow.notes, 'queue_items', return_value=[{'stage':'overview','status':'processing','managed_llm':True}]):
-            payload = self.client.get('/api/status').json
-            self.assertNotIn('waiting_for_live', str(payload))
+    def test_ai_on_retries_failed_live_worker_in_the_same_capture(self):
+        prefix = f'/api/recordings/{self.row.id}/live'
+        resumed = threading.Event()
+        original = {'start': 0, 'end': 1, 'text': 'existing draft'}
+        def cycle(session, token):
+            if not session.segments:
+                session.segments.append(original)
+                session.sequence, session.next_sample = 0, 16000
+                raise RuntimeError('VAD failed')
+            resumed.set()
+            token._event.wait(2)
+            token.check()
+
+        with patch.object(LiveSession, '_cycle', cycle):
+            session_id = self.client.post(prefix).json['live']['session_id']
+            session = self.services.live.active
+            self.assertTrue(session.stopped.wait(2))
+            self.assertEqual(self.client.get(prefix).json['live']['state'], 'failed')
+            self.workflow.save_chunk(self.row.id, 0, io.BytesIO(b'original audio'))
+            control = f'{prefix}/{session_id}/control'
+            self.assertEqual(self.client.post(control, json={}).status_code, 200)
+            self.client.post('/api/ai/control', json={'enabled': False})
+            self.assertFalse(resumed.is_set())
+            self.client.post('/api/ai/control', json={'enabled': True})
+            self.assertTrue(resumed.wait(2))
+            draft = self.client.get(prefix).json['live']
+            self.assertEqual((draft['session_id'], draft['error'], draft['segments']), (session_id, '', [original]))
+            for generation in (0, draft['input_generation']):
+                response = self.client.put(f'{prefix}/{session_id}/pcm?sequence=2&start=32000&generation={generation}', data=b'\0\0')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(session.sequence, 2 if generation else 0)
+            self.assertEqual(session.gaps[-1]['reason'], '실시간 실패 후 재개')
+            self.assertEqual(self.client.post(control, json={'stop': True}).status_code, 200)
+            self.client.post('/api/ai/control', json={'enabled': False})
+            self.client.post('/api/ai/control', json={'enabled': True})
+            self.assertTrue(session.stopped.is_set())
+            self.assertEqual(session.state, 'stopped')
+        self.assertEqual(self.store.get_recording(self.row.id).status, 'recording')
+        self.assertEqual((self.workflow.folder(self.row.id)/'chunks/00000000.part').read_bytes(), b'original audio')

@@ -14,18 +14,40 @@ export function createLive(context) {
     try { return await requestJson(url, {...options, signal: controller.signal}); }
     finally { clearTimeout(timer); }
   }
+  function liveLabel(live, capturing = true) {
+    if (capturing && (app.aiControl?.enabled === false || live?.ai_paused)) return 'AI 일시정지';
+    if (live?.paused) return '녹음 일시정지';
+    return {preparing: '준비 중', streaming: '변환 중', failed: '변환 실패', stopped: '종료'}[live?.state] || '준비 중';
+  }
+  function renderCaptureStatus(session, live) {
+    const card = globalThis.document?.getElementById('captureStatus');
+    if (!card) return;
+    card.hidden = !session;
+    if (!session) return;
+    const label = liveLabel(live);
+    card.href = `#/recordings/job/${encodeURIComponent(session.recordingId)}`;
+    card.dataset.state = app.aiControl?.enabled === false ? 'ai_paused' : live?.state || 'preparing';
+    card.dataset.paused = session.paused;
+    card.querySelector('strong').textContent = app.recordings?.find(item => item.id === session.recordingId)?.title || app.recordingTitle || '현재 녹음';
+    card.querySelector('.capture-status-recording').textContent = session.paused ? '원음 녹음 일시정지' : '원음 녹음 중';
+    card.querySelector('.capture-status-live').textContent = `실시간 초안 · ${label}`;
+  }
   function disconnect(session) {
     session.node?.disconnect(); session.source?.disconnect();
     void session.audio?.close().catch(() => {});
   }
   function synchronize(session, live) {
     if (!live) return;
-    if (session.generation !== live.input_generation || live.ai_paused) {
+    session.live = live;
+    renderCaptureStatus(session, live);
+    const suspended = live.ai_paused || live.state === 'failed';
+    if (session.generation !== live.input_generation || session.aiPaused !== suspended) {
       session.queue = []; session.samples = 0;
-      session.node?.port.postMessage({aiEnabled: !live.ai_paused, generation: live.input_generation});
+      session.node?.port.postMessage({aiEnabled: !suspended, generation: live.input_generation});
     }
     session.generation = live.input_generation;
-    session.aiPaused = live.ai_paused;
+    session.aiPaused = suspended;
+    if (live.state === 'preparing' || live.state === 'streaming') failures.delete(session.recordingId);
   }
   async function drain(session) {
     if (session.sending || !session.id) return;
@@ -42,7 +64,9 @@ export function createLive(context) {
             {method: 'PUT', headers: {'Content-Type': 'application/octet-stream'}, body: buffer});
           failures.delete(session.recordingId);
         } catch (error) {
-          failures.set(session.recordingId, '실시간 음성 전송 지연 · 원음 녹음은 계속됩니다.');
+          if (current === session && !session.stopped && !session.aiPaused && session.generation === item.generation) {
+            failures.set(session.recordingId, '실시간 음성 전송 지연 · 원음 녹음은 계속됩니다.');
+          }
           // Never block the durable MediaRecorder upload chain; the next sample offset exposes this gap.
         }
       }
@@ -51,6 +75,7 @@ export function createLive(context) {
   async function startLive(recordingId, stream) {
     const session = {recordingId, id: null, queue: [], samples: 0, sequence: 0, stopped: false, paused: false};
     current = session; failures.delete(recordingId);
+    renderCaptureStatus(session);
     try {
       session.audio = new AudioContext();
       await session.audio.audioWorklet.addModule('/static/dashboard/live-worklet.js');
@@ -82,6 +107,7 @@ export function createLive(context) {
       void drain(session);
     } catch (error) {
       failures.set(recordingId, `실시간 음성 변환 시작 실패: ${error.message} · 원음 녹음은 계속됩니다.`);
+      if (current === session) renderCaptureStatus(session, {state:'failed'});
       disconnect(session);
       if (session.id) void bounded(`${base(recordingId)}/${session.id}/control`, json({stop: true, reason: "start_failed"})).catch(() => {});
     }
@@ -90,12 +116,14 @@ export function createLive(context) {
     const session = current;
     if (!session) return;
     session.paused = paused;
+    renderCaptureStatus(session, {...session.live, paused});
     session.node?.port.postMessage({paused});
     if (session.id) void bounded(`${base(session.recordingId)}/${session.id}/control`, json({paused})).catch(() => {});
   }
   function stopLive(reason = "capture_stopped") {
     const session = current;
     current = null;
+    renderCaptureStatus(null);
     if (!session) return;
     session.stopped = true; session.queue = []; disconnect(session);
     if (session.id) void bounded(`${base(session.recordingId)}/${session.id}/control`, json({stop: true, reason})).catch(() => {});
@@ -103,9 +131,9 @@ export function createLive(context) {
   function livePreview(recording) {
     const panel = document.createElement('section'); panel.className = 'live-preview'; panel.dataset.liveRecording = recording.id;
     const header = document.createElement('header');
-    const title = document.createElement('h3'); title.textContent = '음성 변환 내용 미리보기';
+    const title = document.createElement('h3'); title.textContent = '실시간 초안';
     const status = document.createElement('span'); status.className = 'live-preview-status';
-    status.setAttribute('role', 'status'); status.textContent = '실시간 음성 변환 준비 중 · 초안';
+    status.setAttribute('role', 'status'); status.textContent = '준비 중';
     const body = document.createElement('div'); body.className = 'live-preview-text'; body.tabIndex = 0;
     body.setAttribute('aria-label', '실시간 음성 변환 초안');
     const viewport = document.createElement('div'); viewport.className = 'live-preview-viewport';
@@ -138,7 +166,10 @@ export function createLive(context) {
       };
       scrolling = requestAnimationFrame(step);
     });
-    header.append(title, status); viewport.append(body, follow); panel.append(header, viewport);
+    const notice = document.createElement('p');
+    notice.className = 'live-preview-notice';
+    notice.hidden = true;
+    header.append(title, status); viewport.append(body, follow); panel.append(header, notice, viewport);
     let levels = null;
     const draw = () => {
       if (!panel.isConnected) return;
@@ -173,14 +204,22 @@ export function createLive(context) {
       const {live} = await bounded(base(id), {cache: 'no-store'});
       if (!panel.isConnected) return;
       const status = panel.querySelector('.live-preview-status'), body = panel.querySelector('.live-preview-text');
-      const recording = app.recordings.find(item => item.id === id);
-      const labels = {preparing: '실시간 음성 변환 준비 중 · 기존 요청 종료 및 모델 로드 대기', streaming: '실시간 음성 변환 중 · 초안', ai_paused: '실시간 받아쓰기 일시정지 · 원음 녹음 중', stopped: '최종 음성 변환 대기/진행 중 · 초안', failed: '실시간 음성 변환 실패 · 원음 보존'};
-      status.textContent = failures.get(id) || live?.error || labels[live?.state] || '실시간 음성 변환 준비 중 · 초안';
-      if (['preparing', 'streaming'].includes(live?.state) && (live.paused || (current?.recordingId === id && current.paused))) status.textContent = '녹음 일시정지 · 초안';
-      if (['failed','cancelled','recoverable'].includes(recording?.status)) status.textContent = '최종 결과 없음 · 실시간 초안';
-      if (recording?.status === 'recording' && (live?.ai_paused || (current?.recordingId === id && app.aiControl?.enabled === false))) status.textContent = '실시간 받아쓰기 일시정지 · 원음 녹음 중';
-      if (live?.hint_warning) status.textContent += ` · ${live.hint_warning}`;
-      if (live?.gaps?.length) status.textContent += ` · 초안 누락 ${live.gaps.length}구간 (원음 보존)`;
+      const capturing = app.recordings.find(item => item.id === id)?.status === 'recording';
+      const error = live?.error || failures.get(id);
+      const state = live?.state || (error ? 'failed' : 'preparing');
+      const paused = capturing && (app.aiControl?.enabled === false || live?.ai_paused || live?.paused);
+      panel.dataset.state = paused ? 'paused' : state;
+      status.textContent = !capturing && state === 'stopped' ? '녹음 중 생성됨' : liveLabel({...live, state}, capturing);
+      const notice = panel.querySelector('.live-preview-notice');
+      const notes = [];
+      if (error) notes.push(error);
+      if (capturing && live?.state === 'failed') notes.push('AI 처리를 껐다 켜면 다시 시도합니다. 원음 녹음은 계속됩니다.');
+      else if (capturing && live?.ai_paused) notes.push('AI 처리를 켜면 초안을 이어서 만듭니다. 원음 녹음은 계속됩니다.');
+      if (live?.gaps?.length) notes.push(`초안 누락 ${live.gaps.length}구간. 최종 변환에는 원음을 사용합니다.`);
+      if (live?.hint_warning) notes.push(live.hint_warning);
+      notice.textContent = notes.join(' ');
+      notice.hidden = !notes.length;
+      body.dataset.empty = state === 'streaming' ? '발화가 끝나면 초안을 표시합니다.' : '아직 표시할 초안이 없습니다.';
       if (!live) return;
       const segments = body.querySelector('.live-preview-segments');
       const fingerprint = `${live.session_id}:${live.version}`;
@@ -201,15 +240,16 @@ export function createLive(context) {
   }
   every(() => {
     const session = current;
-    if (session?.id && !session.stopped) {
+    if (session?.id && !session.stopped && !session.heartbeatPending) {
+      session.heartbeatPending = true;
       void bounded(`${base(session.recordingId)}/${session.id}/control`, json({paused: session.paused})).then(({live}) => {
         if (current !== session) return;
         synchronize(session, live);
-        if (!['failed', 'stopped'].includes(live?.state)) return;
+        if (live?.state !== 'stopped') return;
         session.stopped = true; session.queue = []; session.samples = 0;
         disconnect(session);
         failures.set(session.recordingId, live.error || '실시간 연결 종료 · 원음 녹음은 계속됩니다.');
-      }).catch(() => {});
+      }).catch(() => {}).finally(() => { session.heartbeatPending = false; });
     }
   }, 1000);
   every(refreshLivePreview, 1000);

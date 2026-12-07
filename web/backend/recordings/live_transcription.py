@@ -41,6 +41,7 @@ class VadWorker:
             self.log.close()
             raise
         self.responses = queue.Queue()
+        self.ready = False
         self.reader = start_thread(self._read, 'live-vad-output')
         self.writer = None
 
@@ -62,17 +63,18 @@ class VadWorker:
             except OSError:
                 self.responses.put(None)
         self.writer = start_thread(send, 'live-vad-input')
-        deadline = time.monotonic() + runtime('LECORDER_LIVE_VAD_TIMEOUT_SECONDS')
+        deadline = time.monotonic() + runtime('LECORDER_LIVE_VAD_TIMEOUT_SECONDS' if self.ready else 'LECORDER_MODEL_LOAD_SECONDS')
         while time.monotonic() < deadline:
             cancellation.check()
             try:
                 value = self.responses.get(timeout=.1)
                 if value is None:
                     raise RuntimeError('실시간 발화 감지 도구가 종료되었습니다.')
+                self.ready = True
                 return value
             except queue.Empty:
                 pass
-        raise RuntimeError('실시간 발화 감지 시간 초과')
+        raise RuntimeError('실시간 발화 감지 시간 초과' if self.ready else '실시간 발화 감지 준비 시간 초과')
 
     def close(self):
         if self.process.poll() is None:
@@ -104,7 +106,7 @@ class LiveSession:
         self.token = self.lifetime
         self.input_generation = 0
         self.ai_paused = False
-        self.resume_gap = False
+        self.resume_gap = None
         self.state, self.error = 'preparing', ''
         self.segments, self.gaps = [], []
         self.events = []
@@ -165,8 +167,8 @@ class LiveSession:
             if start < self.next_sample:
                 raise ValueError('실시간 음성 샘플 위치가 겹칩니다.')
             if start > self.next_sample:
-                self.gap(self.next_sample, start, 'AI 처리 일시정지' if self.resume_gap else '실시간 시작 준비 구간' if self.sequence < 0 else '음성 전송 누락')
-            self.resume_gap = False
+                self.gap(self.next_sample, start, self.resume_gap or ('실시간 시작 준비 구간' if self.sequence < 0 else '음성 전송 누락'))
+            self.resume_gap = None
             self.sequence, self.next_sample = sequence, start + len(pcm)//2
             self.pending.append((start, pcm, time.monotonic()))
             self.pending_samples += len(pcm)//2
@@ -290,10 +292,21 @@ class LiveSession:
             self.pending.clear()
             self.pending_samples = self.buffered_samples = 0
             self.flush = False
-            self.resume_gap = True
+            self.resume_gap = self.resume_gap or 'AI 처리 일시정지'
             self.state = 'preparing' if enabled else 'ai_paused'
             self.event('ai_resumed' if enabled else 'ai_paused')
             self.lock.notify_all()
+
+    def retry_failed(self):
+        """Restart the worker while retaining the capture's PCM timeline and draft."""
+        with self.lock:
+            if not self.stopped.is_set() or self.state != 'failed' or self.lifetime.cancelled:
+                return
+            self.set_ai_enabled(True)
+            self.error = ''
+            self.accepting = True
+            self.stopped.clear()
+            self.thread = start_thread(self.run, 'live-transcription')
 
     def _cycle(self, token):
         self.token = token
@@ -305,6 +318,9 @@ class LiveSession:
             with self.runtime.session(token), using({'speech': self.config, 'llm': defaults()['llm']}):
                 self.event('model_ready', processing_seconds=time.monotonic()-started)
                 self.helper = self.service.vad_factory(self.config, self.service.platform, self.folder)
+                started = time.monotonic()
+                self.helper.probabilities(b'\0' * 1024, token)
+                self.event('vad_ready', processing_seconds=time.monotonic()-started)
                 with self.lock:
                     token.check()
                     self.state = 'streaming'
@@ -322,6 +338,7 @@ class LiveSession:
                         atexit.unregister(self.runtime.close)
 
     def run(self):
+        failure = None
         try:
             control = getattr(self.service, 'ai_control', None)
             if control:
@@ -331,24 +348,30 @@ class LiveSession:
         except TranscriptionCancelled:
             pass
         except Exception as error:
-            with self.lock:
-                self.error = str(error)
-                self.state = 'failed'
-            self.event('failed', reason=str(error))
+            failure = error
         finally:
-            try:
-                with self.lock:
+            with self.lock:
+                try:
                     self.accepting = False
-                    self.pending.clear()
-                    self.pending_samples = 0
-                    if self.state != 'failed':
+                    if failure is not None and not self.lifetime.cancelled:
+                        discarded = self.pending_samples + self.buffered_samples
+                        published_end = round(self.segments[-1]['end'] * RATE) if self.segments else 0
+                        gap_start = max(published_end, self.next_sample-discarded, 0)
+                        if gap_start < self.next_sample:
+                            self.gap(gap_start, self.next_sample, '실시간 실패로 초안 생략')
+                        self.resume_gap = '실시간 실패 후 재개'
+                        self.error = str(failure)
+                        self.state = 'failed'
+                        self.event('failed', reason=self.error)
+                    else:
                         self.state = 'stopped'
-                self.event('stopped')
-                self.persist()
-                write_text(self.folder / 'live-log.json', json.dumps(self.events, ensure_ascii=False))
-            finally:
-                self.accepting = False
-                self.stopped.set()
+                    self.pending.clear()
+                    self.pending_samples = self.buffered_samples = 0
+                    self.event('stopped')
+                    self.persist()
+                    write_text(self.folder / 'live-log.json', json.dumps(self.events, ensure_ascii=False))
+                finally:
+                    self.stopped.set()
 
     def _consume(self):
         buffer = b''
@@ -425,8 +448,23 @@ class LiveTranscription:
 
     def set_ai_enabled(self, enabled):
         with self.lock:
-            if self.active and not self.active.stopped.is_set():
-                self.active.set_ai_enabled(enabled)
+            session = self.active
+            if self.closed.is_set() or session is None:
+                return
+            with session.lock:
+                if session.lifetime.cancelled:
+                    return
+                if not session.stopped.is_set():
+                    session.set_ai_enabled(enabled)
+                elif enabled and session.state == 'failed':
+                    if time.monotonic()-session.last_seen > runtime('LECORDER_LIVE_HEARTBEAT_SECONDS'):
+                        return
+                    try:
+                        row = self.workflow.store.get_recording(session.recording_id)
+                    except KeyError:
+                        return
+                    if row.status == 'recording':
+                        session.retry_failed()
 
     def start(self):
         if self.watcher is None:

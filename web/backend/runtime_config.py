@@ -45,7 +45,7 @@ GROUPS = {
         'LECORDER_LIVE_VAD_THRESHOLD': (.5, 0, 1, '발화 확률 임계값'),
         'LECORDER_LIVE_HEARTBEAT_SECONDS': (30.0, 10, 300, '브라우저 생존 신호 만료 시간'),
         'LECORDER_LIVE_REQUEST_SECONDS': (45.0, 5, 600, '실시간 음성 변환 요청 제한 시간'),
-        'LECORDER_LIVE_VAD_TIMEOUT_SECONDS': (10.0, 1, 60, 'VAD 요청 제한 시간'),
+        'LECORDER_LIVE_VAD_TIMEOUT_SECONDS': (10.0, 1, 60, '준비 후 VAD 요청 제한 시간. 최초 준비는 MODEL_LOAD_SECONDS 적용'),
     },
     'LLM 제공자와 로컬 서버': {
         'LECORDER_LLM_PROVIDER': ('llama_cpp', None, None, 'llama_cpp / openai / claude / gemini'),

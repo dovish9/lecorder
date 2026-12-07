@@ -94,25 +94,50 @@ class LiveTests(unittest.TestCase):
         runtime.close.assert_called_once()
         self.assertTrue(s.stopped.is_set())
 
+    def test_vad_startup_failure_closes_models(self):
+        from contextlib import nullcontext
+        from web.backend.ai_control import AIControl
+        s = self.session()
+        s.service.ai_control = AIControl()
+        self.addCleanup(s.service.ai_control.close)
+        helper = Mock()
+        helper.probabilities.side_effect = RuntimeError('실시간 발화 감지 준비 시간 초과')
+        s.service.vad_factory = Mock(return_value=helper)
+        runtime = Mock(); runtime.session.return_value = nullcontext()
+        with patch('web.backend.recordings.live_transcription.ModelRuntime', return_value=runtime):
+            s.run()
+        self.assertEqual(s.state, 'failed')
+        self.assertIn('준비 시간 초과', s.error)
+        self.assertEqual(s.service.ai_control.run(lambda _: 'resumed'), 'resumed')
+        helper.close.assert_called_once()
+        runtime.close.assert_called_once()
+
     def test_live_runs_while_foreground_slot_is_busy_and_does_not_reserve_it(self):
         from contextlib import nullcontext
+        from web.backend.ai_control import AIControl
         from web.backend.inference import inference
         s = self.session()
+        gate = s.service.ai_control = AIControl()
+        self.addCleanup(gate.close)
         s.config = {'base_url': 'http://127.0.0.1:19082'}
         runtime = Mock(); runtime.session.return_value = nullcontext()
         s.service.vad_factory = Mock(return_value=Mock())
         entered = threading.Event(); finish = threading.Event()
         s._consume = lambda: (entered.set(), finish.wait(2))
         with patch('web.backend.recordings.live_transcription.ModelRuntime', return_value=runtime) as factory:
-            with inference.lease():
-                worker = threading.Thread(target=s.run); worker.start()
-                try:
-                    self.assertTrue(entered.wait(1))
-                    self.assertFalse(inference.reserved)
-                    self.assertEqual(s.config['base_url'], 'http://127.0.0.1:19082')
-                    self.assertNotIn('peers', factory.call_args.kwargs)
-                finally:
-                    finish.set(); worker.join(3)
+            def foreground(token):
+                with inference.lease(cancellation=token):
+                    worker = threading.Thread(target=s.run)
+                    worker.start()
+                    try:
+                        self.assertTrue(entered.wait(1))
+                        token.check()
+                        self.assertFalse(inference.reserved)
+                        self.assertNotIn('peers', factory.call_args.kwargs)
+                    finally:
+                        finish.set()
+                        worker.join(3)
+            gate.run(foreground, kind='llm')
         runtime.close.assert_called_once()
         self.assertTrue(s.stopped.is_set())
 

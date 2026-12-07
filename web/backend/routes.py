@@ -256,7 +256,9 @@ def create_app(
 
     def recording_payload(recording: Recording, counts: dict[str, int] | None = None) -> dict[str, Any]:
         data = recording.public()
-        data['waiting_for_ai'] = not services.ai_control.public()['enabled'] and (recording.status in {'queued', 'processing'} or recording.review_status in {'queued', 'processing'})
+        control = services.ai_control.public()
+        pending_ai = recording.status in {'queued', 'processing'} or recording.review_status in {'queued', 'processing'}
+        data['waiting_for_ai'] = not control['enabled'] and pending_ai
         data['has_live_draft'] = services.live.has_draft(recording)
         data["total_processing_seconds"] = lectures.total_processing_seconds(recording)
 
@@ -306,8 +308,9 @@ def create_app(
         recordings = lectures.list_recordings(30)
         counts = lectures.approvals.suggestion_counts([item.id for item in recordings])
         note_jobs = workflow.notes.queue_items()
+        control = services.ai_control.public()
         for item in note_jobs:
-            item['waiting_for_ai'] = not services.ai_control.public()['enabled'] and item.get('stage') != 'extracting'
+            item['waiting_for_ai'] = not control['enabled'] and item.get('stage') != 'extracting'
         return {"dataset_id": lectures.dataset_id, "versions": public_versions(),
             'ai_control': services.ai_control.public(),
             "live_recording_id": services.live.active.recording_id if services.live.active and not services.live.active.stopped.is_set() else None,
